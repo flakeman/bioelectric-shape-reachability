@@ -1,0 +1,506 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{geometry}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{booktabs}
+\usepackage{hyperref}
+
+\geometry{margin=1in}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{lemma}[theorem]{Lemma}
+\newtheorem{corollary}[theorem]{Corollary}
+\theoremstyle{definition}
+\newtheorem{definition}[theorem]{Definition}
+\newtheorem{example}[theorem]{Example}
+\theoremstyle{remark}
+\newtheorem{remark}[theorem]{Remark}
+
+\lstdefinelanguage{Lean}{
+  morekeywords={structure,where,def,inductive,theorem,by,cases,with,induction,
+    intro,exact,have,simp,simpa,using,at,change,subst,constructor,Prop,Type,fun},
+  sensitive=true,
+  morecomment=[l]{--},
+  morecomment=[s]{/-}{-/},
+  morestring=[b]"
+}
+
+\lstset{
+  language=Lean,
+  basicstyle=\ttfamily\small,
+  keywordstyle=\color{blue!70!black}\bfseries,
+  commentstyle=\color{green!50!black}\itshape,
+  columns=fullflexible,
+  keepspaces=true,
+  frame=single,
+  breaklines=true,
+  extendedchars=true,
+  literate=
+    {→}{{$\to$}}1
+    {↔}{{$\leftrightarrow$}}1
+    {⟨}{{$\langle$}}1
+    {⟩}{{$\rangle$}}1
+    {·}{{$\cdot$}}1
+    {⊢}{{$\vdash$}}1
+}
+
+\title{Bioelectric Shape Reachability:\\
+A Machine-Checked Characterization of Reachable Tissue States in Lean~4}
+\author{Vladimir Kulanov}
+\date{}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+We present a small, fully machine-checked formal model of bioelectric pattern
+control, inspired by experimental work showing that endogenous voltage patterns
+can instruct anatomical shape. A \emph{tissue} is modeled as a pair of Boolean
+lists, a \emph{shape} list and a \emph{voltage} list. Three local operations act on
+the head of a tissue: \emph{growth} (adding a cell whose shape bit is the negation
+of its voltage bit), \emph{retraction} (removing such a cell), and \emph{pulse}
+(simultaneously flipping the voltage and shape bits of the leading cell). Starting
+from the empty tissue, we characterize exactly which tissues are reachable: a
+tissue is reachable if and only if its shape list is the pointwise negation of its
+voltage list. The proof consists of an invariance argument (each step preserves
+compatibility) and a constructive synthesis argument (every compatible tissue is
+built by a sequence of growth steps read off from its voltage list). The
+development is written in Lean~4, uses no external libraries, and contains no
+\texttt{sorry}. We discuss the model's architecture, worked examples, and,
+importantly, its substantial limitations as a model of biology.
+\end{abstract}
+
+\section{Introduction and Motivation}
+
+A growing body of experimental work indicates that patterns of resting membrane
+potential across non-neural tissues act as instructive signals for growth,
+regeneration, and morphology~\cite{levin2014,levin2021}. In this view, the
+\emph{bioelectric state} of a tissue partially encodes a target anatomy, and
+interventions on voltage can redirect large-scale shape outcomes. This motivates
+an abstract question that is natural from a computer-science standpoint:
+
+\begin{quote}
+\emph{Given a set of local operations that couple voltage and shape, which
+combined (shape, voltage) configurations are reachable from a blank initial
+state?}
+\end{quote}
+
+Reachability questions of this kind are classical in the study of transition
+systems: one identifies an \emph{invariant} preserved by all transitions and
+then shows that the invariant is not only necessary but also \emph{sufficient},
+by exhibiting a constructive path to every state satisfying it.
+
+This paper develops a deliberately minimal instance of this program. We do not
+claim biological realism; rather, we offer a precise, verified toy model in
+which a ``bioelectric code'' (voltage) fully determines ``anatomy'' (shape), and
+we prove that the set of reachable states coincides exactly with the states in
+which this code is respected. The entire argument is formalized in the Lean~4
+proof assistant~\cite{lean4}, so that the result is checked mechanically down to
+the kernel.
+
+\paragraph{Contributions.}
+\begin{enumerate}
+  \item A formal model of tissues as paired Boolean lists, with three local
+        transition rules (\emph{grow}, \emph{retract}, \emph{pulse}).
+  \item A proof that the compatibility relation
+        $\mathit{shape} = \mathrm{map}\ \neg\ \mathit{voltage}$ is an inductive
+        invariant of the transition system.
+  \item A complete characterization: $\mathrm{Reachable}(s) \iff
+        \mathrm{Compatible}(s)$, with a constructive witness for the reverse
+        direction.
+  \item A self-contained Lean~4 development, free of \texttt{sorry}, with no
+        library dependencies beyond the Lean core.
+\end{enumerate}
+
+\section{Mathematical Model and Definitions}
+
+Throughout, $\mathbb{B} = \{\mathsf{true}, \mathsf{false}\}$ denotes the Booleans,
+$\neg : \mathbb{B} \to \mathbb{B}$ is Boolean negation, and $\mathbb{B}^{*}$
+denotes the set of finite lists over $\mathbb{B}$. We write $[\,]$ for the empty
+list, $b :: \ell$ for the list with head $b$ and tail $\ell$, and
+$\mathrm{map}\ f\ \ell$ for the pointwise application of $f$ to $\ell$, so that
+$$\mathrm{map}\ f\ [\,] = [\,], \qquad
+  \mathrm{map}\ f\ (b :: \ell) = f(b) :: \mathrm{map}\ f\ \ell.$$
+
+\begin{definition}[Tissue]
+A \emph{tissue} is a pair $s = (\sigma, \nu) \in \mathbb{B}^{*} \times \mathbb{B}^{*}$,
+where $\sigma = s.\mathit{shape}$ is the \emph{shape list} and
+$\nu = s.\mathit{voltage}$ is the \emph{voltage list}. The $i$-th entries are
+interpreted as the morphological state and the (binarized) membrane potential of
+the $i$-th cell, counted from the growing end.
+\end{definition}
+
+\begin{definition}[Compatibility]
+A tissue $s = (\sigma, \nu)$ is \emph{compatible} if
+$$\sigma = \mathrm{map}\ \neg\ \nu .$$
+Equivalently, $|\sigma| = |\nu|$ and $\sigma_i = \neg \nu_i$ for every index $i$.
+\end{definition}
+
+Compatibility expresses the idealized hypothesis that the bioelectric state of
+each cell \emph{determines} its morphological state, via a fixed (here, negating)
+encoding.
+
+\begin{definition}[Step relation]
+The binary relation $\to$ on tissues is the smallest relation such that, for
+every tissue $s = (\sigma, \nu)$ and every $v \in \mathbb{B}$:
+\begin{align*}
+\textsc{(grow)}    &\quad (\sigma, \nu) \;\to\; (\neg v :: \sigma,\; v :: \nu), \\
+\textsc{(retract)} &\quad (\neg v :: \sigma,\; v :: \nu) \;\to\; (\sigma, \nu), \\
+\textsc{(pulse)}   &\quad (\neg v :: \sigma,\; v :: \nu) \;\to\; (v :: \sigma,\; \neg v :: \nu).
+\end{align*}
+\end{definition}
+
+Note that \textsc{grow} may be applied to \emph{any} tissue, compatible or not,
+whereas \textsc{retract} and \textsc{pulse} require the leading cell to be
+locally compatible (its shape bit is the negation of its voltage bit).
+
+\begin{definition}[Reachability]
+The predicate $\mathrm{Reachable}$ on tissues is the smallest predicate such that
+$$\frac{}{\mathrm{Reachable}([\,],[\,])}\;\textsc{(origin)}
+\qquad\qquad
+\frac{\mathrm{Reachable}(s) \qquad s \to t}{\mathrm{Reachable}(t)}\;\textsc{(step)}$$
+That is, $\mathrm{Reachable}(t)$ holds iff $t$ is reachable from the empty
+tissue $([\,],[\,])$ by a finite sequence of steps; equivalently,
+$([\,],[\,]) \to^{*} t$, where $\to^{*}$ is the reflexive--transitive closure.
+\end{definition}
+
+\section{Main Theorem and Proof Sketch}
+
+\begin{lemma}[Step preservation]\label{lem:preserve}
+For all tissues $s, t$, if $s \to t$ and $s$ is compatible, then $t$ is
+compatible.
+\end{lemma}
+
+\begin{proof}
+By case analysis on the derivation of $s \to t$. Write
+$s = (\sigma, \nu)$ in the \textsc{grow} case.
+
+\emph{(grow)} We must show
+$\neg v :: \sigma = \mathrm{map}\ \neg\ (v :: \nu) = \neg v :: \mathrm{map}\ \neg\ \nu$.
+Heads agree trivially; tails agree by the hypothesis
+$\sigma = \mathrm{map}\ \neg\ \nu$.
+
+\emph{(retract)} The hypothesis reads
+$\neg v :: \sigma = \neg v :: \mathrm{map}\ \neg\ \nu$. By injectivity of the list
+constructor, $\sigma = \mathrm{map}\ \neg\ \nu$, which is the goal.
+
+\emph{(pulse)} The hypothesis again yields $\sigma = \mathrm{map}\ \neg\ \nu$ by
+injectivity. The goal is
+$v :: \sigma = \mathrm{map}\ \neg\ (\neg v :: \nu) = \neg\neg v :: \mathrm{map}\ \neg\ \nu$.
+Since $\neg\neg v = v$, heads agree, and tails agree by the derived equation.
+\end{proof}
+
+\begin{theorem}[Reachability characterization]\label{thm:main}
+For every tissue $s$,
+$$\mathrm{Reachable}(s) \iff \mathrm{Compatible}(s).$$
+\end{theorem}
+
+\begin{proof}
+\emph{($\Rightarrow$) Soundness.} By induction on the derivation of
+$\mathrm{Reachable}(s)$. In the \textsc{origin} case, $([\,],[\,])$ is compatible
+because $\mathrm{map}\ \neg\ [\,] = [\,]$. In the \textsc{step} case we have
+$\mathrm{Reachable}(s)$, $s \to t$, and by the induction hypothesis
+$\mathrm{Compatible}(s)$; Lemma~\ref{lem:preserve} gives $\mathrm{Compatible}(t)$.
+
+\emph{($\Leftarrow$) Completeness.} We first prove the auxiliary claim
+$$\forall \nu \in \mathbb{B}^{*},\quad
+  \mathrm{Reachable}(\mathrm{map}\ \neg\ \nu,\; \nu)$$
+by structural induction on $\nu$. For $\nu = [\,]$ this is \textsc{origin}. For
+$\nu = v :: \nu'$, the induction hypothesis gives
+$\mathrm{Reachable}(\mathrm{map}\ \neg\ \nu', \nu')$, and one \textsc{grow} step
+with bit $v$ yields
+$\mathrm{Reachable}(\neg v :: \mathrm{map}\ \neg\ \nu',\; v :: \nu')$, which is
+$\mathrm{Reachable}(\mathrm{map}\ \neg\ (v :: \nu'),\; v :: \nu')$ by the defining
+equation of $\mathrm{map}$.
+
+Now let $s = (\sigma, \nu)$ be compatible, i.e.\ $\sigma = \mathrm{map}\ \neg\ \nu$.
+Substituting $\sigma$ reduces the goal to the auxiliary claim at $\nu$.
+\end{proof}
+
+\begin{remark}[Constructive content]
+The completeness direction is constructive: a compatible tissue with voltage
+list $\nu = [v_1, \dots, v_n]$ is reached from the origin by the sequence of
+growth steps with bits $v_n, v_{n-1}, \dots, v_1$ (innermost cell first). In
+particular, every reachable tissue of length $n$ is reachable in exactly $n$
+steps, using only \textsc{grow}.
+\end{remark}
+
+The following consequences are immediate from Theorem~\ref{thm:main}; we state
+them informally, as they are \emph{not} separately formalized in the Lean
+development.
+
+\begin{corollary}
+\begin{enumerate}
+  \item In every reachable tissue, $|\mathit{shape}| = |\mathit{voltage}|$.
+  \item A reachable tissue is uniquely determined by its voltage list.
+  \item For each $n \ge 0$, there are exactly $2^n$ reachable tissues with $n$
+        cells.
+  \item The rules \textsc{retract} and \textsc{pulse} do not enlarge the
+        reachable set: \textsc{grow} alone already reaches every compatible
+        tissue.
+\end{enumerate}
+\end{corollary}
+
+\begin{remark}[Symmetry of the step relation]
+\textsc{grow} and \textsc{retract} are mutually inverse. A \textsc{pulse} with
+bit $v$ is undone by a \textsc{pulse} with bit $\neg v$, after rewriting
+$\neg\neg v = v$. Hence $\to$ is symmetric, and the reachable set is the
+connected component of $([\,],[\,])$ in the undirected graph induced by $\to$.
+This observation is likewise informal and not part of the formalization.
+\end{remark}
+
+\section{Formalization Architecture in Lean 4}
+
+The development consists of a single file, \texttt{Proof.lean}, with no
+\texttt{import} statements; it relies only on the Lean~4 core (lists, Booleans,
+the \texttt{simp}/\texttt{simpa} tactics). Its structure mirrors the mathematics
+one-to-one.
+
+\subsection{Data and Predicates}
+
+\begin{lstlisting}
+structure Tissue where
+  shape : List Bool
+  voltage : List Bool
+
+def Compatible (s : Tissue) : Prop :=
+  s.shape = s.voltage.map Bool.not
+\end{lstlisting}
+
+A \texttt{Tissue} is a record with two fields. Compatibility is a \texttt{Prop}
+stated as a definitional equation of lists; it is unfolded on demand with
+\texttt{simp [Compatible]}.
+
+\subsection{Transition System}
+
+\begin{lstlisting}
+inductive Step : Tissue → Tissue → Prop where
+  | grow (s : Tissue) (v : Bool) :
+      Step s ⟨(!v) :: s.shape, v :: s.voltage⟩
+  | retract (s : Tissue) (v : Bool) :
+      Step ⟨(!v) :: s.shape, v :: s.voltage⟩ s
+  | pulse (s : Tissue) (v : Bool) :
+      Step ⟨(!v) :: s.shape, v :: s.voltage⟩
+           ⟨v :: s.shape, (!v) :: s.voltage⟩
+
+inductive Reachable : Tissue → Prop where
+  | origin : Reachable ⟨[], []⟩
+  | step {s t : Tissue} : Reachable s → Step s t → Reachable t
+\end{lstlisting}
+
+Both relations are inductive predicates, so Lean automatically provides the
+``smallest relation'' semantics and the corresponding induction and case
+analysis principles. \texttt{Reachable} is the forward closure of the origin
+under \texttt{Step}, exactly as in Definition~5.
+
+\subsection{Invariance Lemma}
+
+\begin{lstlisting}
+theorem step_preserves {s t : Tissue}
+    (h : Step s t) (hs : Compatible s) : Compatible t := by
+  cases h with
+  | grow s v => simpa [Compatible] using hs
+  | retract s v =>
+      simp [Compatible] at hs ⊢
+      exact hs
+  | pulse s v =>
+      simp [Compatible] at hs ⊢
+      exact hs
+\end{lstlisting}
+
+Each case corresponds to one rule. The simplifier unfolds \texttt{Compatible},
+applies the equation \texttt{List.map\_cons}, uses injectivity of
+\texttt{List.cons} to split head/tail equalities, discharges trivial head
+equalities (including $\neg\neg v = v$ via \texttt{Bool.not\_not}), and leaves
+the tail equation, which is closed by the hypothesis.
+
+\subsection{Main Theorem}
+
+\begin{lstlisting}
+theorem reachable_iff_compatible (s : Tissue) :
+    Reachable s ↔ Compatible s := by
+  constructor
+  · intro h
+    induction h with
+    | origin => simp [Compatible]
+    | step hr edge ih => exact step_preserves edge ih
+  · intro h
+    have encode (vs : List Bool) :
+        Reachable ⟨vs.map Bool.not, vs⟩ := by
+      induction vs with
+      | nil => exact Reachable.origin
+      | cons v vs ih =>
+          simpa using
+            (Reachable.step ih (Step.grow ⟨vs.map Bool.not, vs⟩ v))
+    cases s with
+    | mk shape voltage =>
+        change shape = voltage.map Bool.not at h
+        subst shape
+        exact encode voltage
+\end{lstlisting}
+
+The forward direction is induction on \texttt{Reachable}, delegating the step
+case to \texttt{step\_preserves}. The reverse direction introduces the local
+lemma \texttt{encode}, which is the auxiliary claim of the paper proof; the
+\texttt{simpa} call normalizes
+\texttt{(v :: vs).map Bool.not} to \texttt{!v :: vs.map Bool.not} so that the
+\texttt{grow} step matches the goal. Finally, the tissue is destructured,
+\texttt{change} exposes the compatibility equation, and \texttt{subst} eliminates
+the shape variable.
+
+\subsection{Correspondence Table}
+
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule
+Mathematical object & Lean declaration \\
+\midrule
+Tissue $(\sigma,\nu)$ & \texttt{Tissue} \\
+Compatibility & \texttt{Compatible} \\
+Step relation $\to$ & \texttt{Step} \\
+Reachability & \texttt{Reachable} \\
+Lemma~\ref{lem:preserve} & \texttt{step\_preserves} \\
+Auxiliary claim & local \texttt{encode} \\
+Theorem~\ref{thm:main} & \texttt{reachable\_iff\_compatible} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\section{Examples and Limitations}
+
+\subsection{Examples}
+
+\begin{example}[A reachable tissue]
+Let $t = ([\mathsf{false}, \mathsf{true}],\; [\mathsf{true}, \mathsf{false}])$.
+Then $t$ is compatible, and the constructive proof produces the derivation
+$$([\,],[\,])
+\;\xrightarrow{\textsc{grow}(\mathsf{false})}\;
+([\mathsf{true}],[\mathsf{false}])
+\;\xrightarrow{\textsc{grow}(\mathsf{true})}\;
+([\mathsf{false},\mathsf{true}],[\mathsf{true},\mathsf{false}]).$$
+\end{example}
+
+\begin{example}[Pulse]
+From $([\mathsf{false}],[\mathsf{true}])$, which is $(\neg v :: [\,], v :: [\,])$
+with $v = \mathsf{true}$, a pulse yields $([\mathsf{true}],[\mathsf{false}])$,
+again compatible, as guaranteed by Lemma~\ref{lem:preserve}. The same state is
+also reachable directly by $\textsc{grow}(\mathsf{false})$ from the origin.
+\end{example}
+
+\begin{example}[Unreachable tissues]
+The tissue $([\mathsf{true}],[\mathsf{true}])$ is not compatible, since
+$\mathsf{true} \neq \neg\mathsf{true}$; by Theorem~\ref{thm:main} it is
+unreachable. Likewise $([\,],[\mathsf{true}])$ is unreachable because
+$\mathrm{map}\ \neg\ [\mathsf{true}] = [\mathsf{false}] \neq [\,]$: any
+length mismatch between shape and voltage rules out reachability.
+\end{example}
+
+\subsection{Limitations}
+
+We emphasize that the model is an abstraction chosen for clarity of the formal
+argument, not a faithful description of bioelectric physiology.
+
+\begin{itemize}
+  \item \textbf{Binarization.} Membrane potentials are continuous and
+        morphological states are high-dimensional; both are reduced here to
+        single bits.
+  \item \textbf{Fixed, trivial encoding.} The coupling between voltage and
+        shape is the fixed map $\neg$. Real voltage-to-anatomy relations are
+        context dependent, nonlocal, and only partially understood
+        \cite{levin2021}.
+  \item \textbf{Linear, stack-like geometry.} Tissues are lists and all
+        operations act on the head only; there is no spatial neighborhood,
+        gap-junction coupling, or two- or three-dimensional structure.
+  \item \textbf{No dynamics or noise.} The system is a nondeterministic
+        reachability relation without rates, probabilities, or physical
+        constraints such as energy or ion concentrations.
+  \item \textbf{Strength of the result.} Because \textsc{grow} is unconstrained
+        and the encoding is pointwise, the characterization is mathematically
+        straightforward. Its value lies in being a clean, fully verified
+        template for invariant-plus-synthesis reachability proofs, which could
+        be extended to richer rule sets where the invariant is not obvious.
+  \item \textbf{Scope of formalization.} The corollaries and the symmetry remark
+        in Section~3 are argued informally and are not checked in Lean.
+\end{itemize}
+
+Natural extensions include tree- or graph-shaped tissues, rules that act on
+interior cells, non-pointwise encodings (e.g.\ shape depending on a window of
+voltages), and quantitative refinements in which reachability is replaced by
+reachability within a bounded number of steps.
+
+\section{Verification and Reproducibility}
+
+The formalization is contained in \texttt{Proof.lean} and is intended to be
+built as a standard Lake project:
+
+\begin{lstlisting}[language={}]
+$ lake build
+\end{lstlisting}
+
+A successful build means that every declaration has been elaborated and its
+proof term accepted by the Lean kernel. The following properties hold by
+inspection of the source:
+
+\begin{itemize}
+  \item \textbf{Zero \texttt{sorry}.} The file contains no occurrence of
+        \texttt{sorry} or \texttt{admit}; this can be confirmed with
+        \texttt{grep -n "sorry" Proof.lean}, which returns no matches.
+  \item \textbf{No new axioms.} The file declares no \texttt{axiom}s and uses no
+        \texttt{opaque} or \texttt{unsafe} definitions.
+  \item \textbf{No external dependencies.} There are no \texttt{import}
+        statements; only the Lean~4 core is used, so the build does not depend
+        on Mathlib or any other library.
+\end{itemize}
+
+To audit the logical foundations, one may append
+\begin{lstlisting}
+#print axioms reachable_iff_compatible
+\end{lstlisting}
+which lists the axioms the theorem depends on. Since the proofs use the
+simplifier, the output may include standard axioms such as \texttt{propext};
+it must not include \texttt{sorryAx}. To guarantee reproducibility across Lean
+releases, the project should pin its toolchain in a \texttt{lean-toolchain}
+file, since tactic behavior (notably the \texttt{simp} lemma set used to
+normalize \texttt{List.map} and Boolean negation) can change between versions.
+
+\section{Conclusion}
+
+We have given a complete, machine-checked characterization of the reachable
+states of a minimal bioelectric shape model: a tissue is reachable from the
+empty tissue exactly when its shape is the pointwise negation of its voltage.
+The proof follows the canonical pattern for reachability problems---an inductive
+invariant establishes soundness, and an explicit construction establishes
+completeness---and its Lean~4 formalization is short, dependency-free, and
+\texttt{sorry}-free. While biologically simplistic, the model provides a precise
+starting point for formally reasoning about how bioelectric codes might
+constrain attainable anatomies.
+
+\begin{thebibliography}{9}
+
+\bibitem{levin2014}
+M.~Levin.
+\newblock Molecular bioelectricity: how endogenous voltage potentials control
+cell behavior and instruct pattern regulation in vivo.
+\newblock \emph{Molecular Biology of the Cell}, 25(24):3835--3850, 2014.
+
+\bibitem{levin2021}
+M.~Levin.
+\newblock Bioelectric signaling: Reprogrammable circuits underlying
+embryogenesis, regeneration, and cancer.
+\newblock \emph{Cell}, 184(8):1971--1989, 2021.
+
+\bibitem{lean4}
+L.~de~Moura and S.~Ullrich.
+\newblock The Lean 4 theorem prover and programming language.
+\newblock In \emph{Automated Deduction -- CADE 28}, volume 12699 of
+\emph{Lecture Notes in Computer Science}, pages 625--635. Springer, 2021.
+
+\end{thebibliography}
+
+\end{document}
