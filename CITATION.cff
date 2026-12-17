@@ -1,0 +1,8 @@
+cff-version: 1.2.0
+message: "If you use this formalization, please cite it as below."
+title: "bioelectric-shape-reachability (Lean 4)"
+authors:
+  - family-names: "Куланов"
+    given-names: "Владимир"
+repository-code: "https://github.com/flakeman/bioelectric-shape-reachability"
+license: "Apache-2.0"
